@@ -1,8 +1,8 @@
 ===== 运行环境 =====
 runner : Linux / X64
 python : Python 3.12.16
-uname  : Linux ip-10-0-130-70 7.0.0-1018-aws #19-Ubuntu SMP PREEMPT Tue Nov 10 20:30:58 UTC 2026 x86_64 GNU/Linux
-出口IP : 3.41.210.73
+uname  : Linux runnervm5g69j 7.0.0-1020-azure #21-Ubuntu SMP PREEMPT Tue Oct 27 22:34:38 UTC 2026 x86_64 GNU/Linux
+出口IP : 135.237.131.68
 
 ===== https://jwc.cugb.edu.cn/xszq/ =====
 http_code    = 200
@@ -42,10 +42,10 @@ list_con_main= 0
 /c/2026-11-30/863375.shtml
 
 ===== python urllib（与正式脚本同一套请求头）=====
-[学生专区] HTTP 200 | 34715 bytes | 0.91s | 文章 9 条 | 标题 9 条
+[学生专区] HTTP 200 | 34715 bytes | 2.14s | 文章 9 条 | 标题 9 条
     标题: 关于组织参加第十三届北京市大学生生物学竞赛的通知
     标题: 关于2026级本科生父母/监护人信息核准录入工作的通知
-[首页要闻] HTTP 200 | 65669 bytes | 0.84s | 文章 28 条 | 标题 0 条
+[首页要闻] HTTP 200 | 65669 bytes | 0.92s | 文章 28 条 | 标题 0 条
 
 ===== 判定 =====
 成功：GitHub Actions 能抓取教务处内容，云端方案可行。
