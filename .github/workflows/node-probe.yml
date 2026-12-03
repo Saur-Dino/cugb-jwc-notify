@@ -1,0 +1,130 @@
+name: node-probe
+
+# 一次性探测：从 GitHub Actions 的 Azure 海外节点验证能否访问教务处站点。
+# 结果写入 result.txt 并提交回仓库，同时打印在运行日志里。
+# 触发：推送到仓库即自动运行；也可在 Actions 页面点 Run workflow 手动触发。
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: node-probe
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 查看运行环境与出口 IP
+        run: |
+          : > result.txt
+          {
+            echo "===== 运行环境 ====="
+            echo "runner : $RUNNER_OS / $RUNNER_ARCH"
+            echo "python : $(python3 --version 2>&1)"
+            echo "uname  : $(uname -a)"
+            echo "出口IP : $(curl -sS --max-time 15 https://api.ipify.org || echo 获取失败)"
+            echo ""
+          } | tee -a result.txt
+
+      - name: curl 抓取各栏目
+        run: |
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+          for u in \
+            "https://jwc.cugb.edu.cn/xszq/" \
+            "https://jwc.cugb.edu.cn/jxdt/" \
+            "https://jwc.cugb.edu.cn/jxyx/xsks/" \
+            "https://jwc.cugb.edu.cn/" ; do
+            {
+              echo "===== $u ====="
+            } >> result.txt
+            code=$(curl -sS -o body.html -w "%{http_code}" --max-time 30 \
+                    -A "$UA" -H "Accept-Encoding: identity" "$u" 2>>result.txt || echo ERR)
+            bytes=$(wc -c < body.html 2>/dev/null || echo 0)
+            cnt=$(grep -c "list_con_main" body.html 2>/dev/null || echo 0)
+            {
+              echo "http_code    = $code"
+              echo "bytes        = $bytes"
+              echo "list_con_main= $cnt"
+              echo "文章链接样本 :"
+              grep -o "/c/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/[0-9]*\.shtml" body.html 2>/dev/null | head -3
+              echo ""
+            } >> result.txt
+          done
+          cat result.txt
+
+      - name: python urllib 抓取（与 monitor.py 一致）
+        run: |
+          python3 - <<'PY' | tee -a result.txt
+          import re, time, urllib.request
+          UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+          print("===== python urllib（与正式脚本同一套请求头）=====")
+          for name, url in [("学生专区", "https://jwc.cugb.edu.cn/xszq/"),
+                            ("首页要闻", "https://jwc.cugb.edu.cn/")]:
+              try:
+                  req = urllib.request.Request(url, headers={
+                      "User-Agent": UA,
+                      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                      "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                      "Accept-Encoding": "identity",
+                      "Connection": "close",
+                  })
+                  t0 = time.time()
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      raw = r.read()
+                      status = r.status
+                  html = None
+                  for enc in ("utf-8", "gb18030"):
+                      try:
+                          html = raw.decode(enc); break
+                      except UnicodeDecodeError:
+                          continue
+                  html = html or raw.decode("utf-8", "replace")
+                  arts = re.findall(r"href=['\"](/c/\d{4}-\d{2}-\d{2}/\d+\.s?html)", html)
+                  titles = re.findall(r'list_con_main"[^>]*>\s*([^<]{4,80})</div>', html)
+                  print(f"[{name}] HTTP {status} | {len(raw)} bytes | {time.time()-t0:.2f}s "
+                        f"| 文章 {len(arts)} 条 | 标题 {len(titles)} 条")
+                  for t in titles[:2]:
+                      print("    标题:", t.strip()[:50])
+              except Exception as e:
+                  print(f"[{name}] 失败: {type(e).__name__}: {e}")
+          print("")
+          PY
+
+      - name: 汇总判定
+        run: |
+          {
+            echo "===== 判定 ====="
+            if grep -q "list_con_main= [1-9]" result.txt || grep -q "文章 [1-9][0-9]* 条" result.txt; then
+              echo "成功：GitHub Actions 能抓取教务处内容，云端方案可行。"
+            else
+              echo "失败：没有解析到通知条目，可能被拦截或站点对云厂商 IP 做了限制。"
+            fi
+          } | tee -a result.txt
+
+      - name: 提交结果
+        if: always()
+        run: |
+          git config user.name  "probe-bot"
+          git config user.email "probe-bot@users.noreply.github.com"
+          git add result.txt || true
+          if git diff --cached --quiet; then
+            echo "result.txt 无变化，跳过提交"
+          else
+            git commit -m "probe result [skip ci]"
+            git push
+          fi
+          rm -f body.html
