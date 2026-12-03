@@ -12,6 +12,12 @@ on:
     # 实测触发常延迟 3~15 分钟，对教务处通知足够。
     - cron: '7,27,47 * * * *'
   workflow_dispatch:
+    inputs:
+      test:
+        description: '只发一条测试通知（验证 Secret / 邮件是否配好）'
+        type: boolean
+        default: false
+
 
 permissions:
   contents: write
@@ -39,7 +45,14 @@ jobs:
           JWC_MAIL_USER: ${{ secrets.JWC_MAIL_USER }}
           JWC_MAIL_PASS: ${{ secrets.JWC_MAIL_PASS }}
           JWC_MAIL_TO: ${{ secrets.JWC_MAIL_TO }}
-        run: python monitor.py --config config.json
+        run: |
+          if [ "${{ inputs.test }}" = "true" ]; then
+            echo "== 测试模式：只发一条测试通知，不抓取 =="
+            python monitor.py --config config.json --test-notify
+          else
+            python monitor.py --config config.json
+          fi
+
 
       # 把已读记录和 RSS 提交回仓库，下次运行才不会重复推送
       - name: Persist state
