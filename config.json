@@ -1,0 +1,146 @@
+{
+  "_说明": "中国地质大学（北京）教务处通知监控配置。sources 是各栏目列表页；item/title/date 是 CSS 选择器，把标题和日期分开提取。channels 里：pushplus 是安卓推荐通道，把 token 填上就能用；mail 是备用。填好密钥后跑 python monitor.py --test-notify 自检。",
+  "feed_title": "中国地质大学（北京）教务处通知",
+  "state_file": "state.json",
+  "rss_out": "feed.xml",
+  "notify_on_first_run": false,
+
+  "notify": {
+    "title_prefix": "教务处通知",
+    "max_items_per_message": 8,
+    "important_words": ["考试", "选课", "成绩", "评教", "四六级", "四级", "六级", "报名", "重修", "补考", "缓考", "学籍", "毕业", "学位", "转专业", "休学", "复学", "退学", "征订", "教材", "奖学金", "推免", "实习", "答辩", "报到", "证书"]
+  },
+
+  "sources": [
+    {
+      "name": "学生专区",
+      "key": "xszq",
+      "url": "https://jwc.cugb.edu.cn/xszq/",
+      "item": "ul.list_content > li",
+      "title": ".list_con_main",
+      "date": ".list_con_time",
+      "href_include": ["/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.s?html"],
+      "min_title_len": 6,
+      "max_items": 40
+    },
+    {
+      "name": "教学动态",
+      "key": "jxdt",
+      "url": "https://jwc.cugb.edu.cn/jxdt/",
+      "item": "ul.list_content > li",
+      "title": ".list_con_main",
+      "date": ".list_con_time",
+      "href_include": ["/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.s?html"],
+      "min_title_len": 6,
+      "max_items": 30
+    },
+    {
+      "name": "学生考试",
+      "key": "xsks",
+      "url": "https://jwc.cugb.edu.cn/jxyx/xsks/",
+      "item": "ul.list_content > li",
+      "title": ".list_con_main",
+      "date": ".list_con_time",
+      "href_include": ["/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.s?html"],
+      "min_title_len": 6,
+      "max_items": 20
+    },
+    {
+      "name": "学籍异动",
+      "key": "xjyd",
+      "url": "https://jwc.cugb.edu.cn/xjgl/xjyd/",
+      "item": "ul.list_content > li",
+      "title": ".list_con_main",
+      "date": ".list_con_time",
+      "href_include": ["/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.s?html"],
+      "min_title_len": 6,
+      "max_items": 20
+    },
+    {
+      "name": "推免工作",
+      "key": "tmgz",
+      "url": "https://jwc.cugb.edu.cn/xjgl/tmgz/",
+      "item": "ul.list_content > li",
+      "title": ".list_con_main",
+      "date": ".list_con_time",
+      "href_include": ["/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.s?html"],
+      "min_title_len": 6,
+      "max_items": 20
+    },
+    {
+      "name": "学科竞赛",
+      "key": "xkjs",
+      "url": "https://jwc.cugb.edu.cn/sjcx/xkjs/",
+      "item": "ul.list_content > li",
+      "title": ".list_con_main",
+      "date": ".list_con_time",
+      "href_include": ["/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.s?html"],
+      "min_title_len": 6,
+      "max_items": 20
+    },
+    {
+      "name": "首页要闻",
+      "key": "home",
+      "url": "https://jwc.cugb.edu.cn/",
+      "item": "div.home_other_mb_mainbox",
+      "title": ".home_other_mbm_title",
+      "date": ".home_other_mbm_time",
+      "href_include": ["/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.s?html"],
+      "min_title_len": 6,
+      "max_items": 30
+    }
+  ],
+
+  "channels": {
+    "desktop": {
+      "enabled": true
+    },
+    "pushplus": {
+      "enabled": false,
+      "_怎么用": "pushplus.plus微信扫码登录→关注公众号「pushplus推送加」→必须实名认证(一次性3.9元,否则返回905)→我的-开发设置-复制用户token粘到下面",
+      "token": "把你的PushPlusToken粘贴到这里"
+    },
+    "mail": {
+      "enabled": true,
+      "_怎么用": "QQ邮箱网页版→设置→账号与安全→开启IMAP/SMTP服务→短信验证→得到16位授权码。填到 password；user 和 to 都填完整邮箱地址。详见 手机推送设置.md",
+      "smtp_host": "smtp.qq.com",
+      "smtp_port": 465,
+      "user": "env:JWC_MAIL_USER",
+      "password": "env:JWC_MAIL_PASS",
+      "to": "env:JWC_MAIL_TO",
+      "from_name": "教务处通知"
+    },
+    "serverchan": {
+      "enabled": false,
+      "sendkey": "SCT开头的SendKey"
+    },
+    "wecom": {
+      "enabled": false,
+      "key": "企业微信群机器人的key"
+    },
+    "telegram": {
+      "enabled": false,
+      "token": "env:JWC_TG_TOKEN",
+      "chat_id": "env:JWC_TG_CHAT"
+    },
+    "bark": {
+      "enabled": false,
+      "_说明": "Bark 只支持 iPhone，安卓用 pushplus",
+      "device_key": "env:JWC_BARK_KEY",
+      "group": "教务处"
+    },
+    "dingtalk": {
+      "enabled": false,
+      "webhook": "https://oapi.dingtalk.com/robot/send?access_token=xxx",
+      "secret": ""
+    },
+    "feishu": {
+      "enabled": false,
+      "webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/xxx"
+    },
+    "webhook": {
+      "enabled": false,
+      "url": "https://example.com/hook"
+    }
+  }
+}
