@@ -1,3 +1,122 @@
+name: jwc-notify
+
+# 在 GitHub 上定时抓教务处通知，发现新的就发邮件。
+#
+# 触发方式（互不影响，可同时开）：
+#   1. schedule             内置 cron，每小时 13/33/53 分
+#   2. workflow_dispatch    手动触发 / 外部定时器调 API
+#   3. repository_dispatch  外部定时器调 API（event_type = external-tick）
+#
+# 需要先在 Settings → Secrets and variables → Actions 里加三个 Secret：
+#   JWC_MAIL_USER  = 你的QQ邮箱地址（如 123456@qq.com）
+#   JWC_MAIL_PASS  = 16位授权码
+#   JWC_MAIL_TO    = 接收通知的邮箱（一般同上）
+
+on:
+  schedule:
+    # GitHub 用 UTC。13/33/53 分，每小时三次，避开整点高负载时段。
+    - cron: '13,33,53 * * * *'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: '只发一条测试通知（验证 Secret / 邮件是否配好）'
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [external-tick]
+
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jwc-notify
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 读 state.json 的 last_run，算距上次运行多久。
+      # 注意：这只是"事后记账"——定时器彻底不跑时这个 step 也不会执行，
+      # 真正的兜底要靠外部定时器，见 定时任务修复说明.md
+      - name: 运行间隔自检
+        id: gap
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime
+
+          hours, note = None, ""
+          try:
+              with open("state.json", encoding="utf-8") as f:
+                  last = json.load(f).get("last_run") or ""
+          except FileNotFoundError:
+              last = ""
+          except Exception as e:
+              last, note = "", f"state.json 读取失败：{e}"
+
+          if last:
+              try:
+                  t = datetime.fromisoformat(last)
+                  hours = (datetime.now(t.tzinfo) - t).total_seconds() / 3600
+              except Exception as e:
+                  note = f"last_run 解析失败：{e}"
+
+          if hours is None:
+              note = note or "没有历史记录，按首次运行处理"
+              hours = "?"
+          else:
+              if hours >= 2:
+                  note = f"距上次运行 {hours:.1f} 小时，这期间定时任务没有触发"
+              hours = f"{hours:.1f}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"hours={hours}\n")
+              f.write("note=" + note.replace("\n", " ") + "\n")
+          print(f"距上次运行：{hours} 小时  {note}")
+          PY
+
+      - name: 把自检结果写到运行页面
+        if: steps.gap.outputs.note != ''
+        run: |
+          {
+            echo "### 运行间隔自检"
+            echo ""
+            echo "- 距上次运行：${{ steps.gap.outputs.hours }} 小时"
+            echo "- ${{ steps.gap.outputs.note }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::${{ steps.gap.outputs.note }}"
+
+      # 本项目只用标准库，不需要 pip install
+      - name: Run monitor
+        env:
+          TZ: Asia/Shanghai
+          JWC_MAIL_USER: ${{ secrets.JWC_MAIL_USER }}
+          JWC_MAIL_PASS: ${{ secrets.JWC_MAIL_PASS }}
+          JWC_MAIL_TO: ${{ secrets.JWC_MAIL_TO }}
+        run: |
+          if [ "${{ inputs.test }}" = "true" ]; then
+            echo "== 测试模式：只发一条测试通知，不抓取 =="
+            python monitor.py --config config.json --test-notify
+          else
+            python monitor.py --config config.json
+          fi
+
+
+      # 把已读记录和 RSS 提交回仓库，下次运行才不会重复推送。
+      # 加 publish 重试：外部定时器或手动运行可能与本轮撞车，
+      # 远端一旦有新提交，直接 push 会 non-fast-forward 失败、整轮变红。
+      - name: Persist state
+        if: always()
         run: |
           git config user.name  "jwc-bot"
           git config user.email "jwc-bot@users.noreply.github.com"
