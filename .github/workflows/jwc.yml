@@ -1,77 +1,31 @@
-name: jwc-notify
-
-# 在 GitHub 上定时抓教务处通知，发现新的就发邮件。
-# 需要先在仓库 Settings → Secrets and variables → Actions 里加三个 Secret：
-#   JWC_MAIL_USER  = 你的QQ邮箱地址（如 123456@qq.com）
-#   JWC_MAIL_PASS  = 16位授权码
-#   JWC_MAIL_TO    = 接收通知的邮箱（一般同上）
-
-on:
-  schedule:
-    # GitHub 用 UTC。这里每 20 分钟一次，避开整点拥堵。
-    # 实测触发常延迟 3~15 分钟，对教务处通知足够。
-    - cron: '7,27,47 * * * *'
-  workflow_dispatch:
-    inputs:
-      test:
-        description: '只发一条测试通知（验证 Secret / 邮件是否配好）'
-        type: boolean
-        default: false
-
-
-permissions:
-  contents: write
-
-concurrency:
-  group: jwc-notify
-  cancel-in-progress: false
-
-jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      # 本项目只用标准库，不需要 pip install
-      - name: Run monitor
-        env:
-          TZ: Asia/Shanghai
-          JWC_MAIL_USER: ${{ secrets.JWC_MAIL_USER }}
-          JWC_MAIL_PASS: ${{ secrets.JWC_MAIL_PASS }}
-          JWC_MAIL_TO: ${{ secrets.JWC_MAIL_TO }}
-        run: |
-          if [ "${{ inputs.test }}" = "true" ]; then
-            echo "== 测试模式：只发一条测试通知，不抓取 =="
-            python monitor.py --config config.json --test-notify
-          else
-            python monitor.py --config config.json
-          fi
-
-
-      # 把已读记录和 RSS 提交回仓库，下次运行才不会重复推送
-      - name: Persist state
-        if: always()
         run: |
           git config user.name  "jwc-bot"
           git config user.email "jwc-bot@users.noreply.github.com"
           git add state.json feed.xml 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "state 无变化，跳过提交"
-          else
-            git commit -m "chore: update state [skip ci]"
-            git push
+            exit 0
           fi
+          git commit -m "chore: update state [skip ci]"
+          for i in 1 2 3; do
+            git rebase --abort 2>/dev/null || true   # 上一轮可能留下未完成的 rebase
+            if git pull --rebase --autostash --quiet origin "${GITHUB_REF_NAME}" \
+               && git push --quiet; then
+              echo "已提交 state（第 $i 次尝试）"
+              exit 0
+            fi
+            echo "第 $i 次 push 失败，5 秒后重试"
+            sleep 5
+          done
+          echo "::error::state 连续 3 次推送失败，请检查分支保护或权限"
+          exit 1
 
 # 备忘
 # 1) 公开仓库的 Actions 完全免费无限量；私有仓库每月 2000 分钟，
-#    按每 20 分钟一次算约需 1200~1500 分钟，够但余量不多。
+#    按每小时 3 次算约需 900~1100 分钟，够但余量不多。
 # 2) 实测 GitHub 的 Azure 节点可正常访问 jwc.cugb.edu.cn（HTTP 200，内容正确）。
 # 3) 仓库连续 60 天无提交时 GitHub 会暂停 schedule；本项目每轮都提交 state，
 #    一般不会触发。真被暂停，去 Actions 页面点一次 Enable workflow。
 # 4) 不要同时开本机的计划任务：两边各有自己的已读记录，同一条通知会推两次。
+# 5) 外部定时器打 repository_dispatch 与本文件里的 schedule 可以并存：
+#    两条路径共用同一份 state.json，并发的轮次靠 concurrency 排队，不会重复推送。
