@@ -1,150 +1,174 @@
 name: jwc-notify
-
-# 在 GitHub 上定时抓教务处通知，发现新的就发邮件。
-#
-# 触发方式（互不影响，可同时开）：
-#   1. schedule             内置 cron，每小时 13/33/53 分
-#   2. workflow_dispatch    手动触发 / 外部定时器调 API
-#   3. repository_dispatch  外部定时器调 API（event_type = external-tick）
-#
-# 需要先在 Settings → Secrets and variables → Actions 里加三个 Secret：
-#   JWC_MAIL_USER  = 你的QQ邮箱地址（如 123456@qq.com）
-#   JWC_MAIL_PASS  = 16位授权码
-#   JWC_MAIL_TO    = 接收通知的邮箱（一般同上）
+run-name: ${{ github.event.action || github.event_name }}
 
 on:
   schedule:
-    # GitHub 用 UTC。13/33/53 分，每小时三次，避开整点高负载时段。
-    - cron: '13,33,53 * * * *'
+    # 如果下一轮未能启动，GitHub 下次触发时会尝试恢复。
+    - cron: '8,23,38,53 * * * *'
   workflow_dispatch:
     inputs:
       test:
-        description: '只发一条测试通知（验证 Secret / 邮件是否配好）'
+        description: '只发测试邮件'
         type: boolean
         default: false
   repository_dispatch:
-    types: [external-tick]
+    # 切换期间仍接受旧任务的 external-tick，只有 jwc-tick 需要等待。
+    types: [external-tick, jwc-tick]
 
-
-permissions:
-  contents: write
-
-concurrency:
-  group: jwc-notify
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  check:
+  delay:
+    if: github.event.action == 'jwc-tick' && vars.JWC_PAUSED != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-
+    timeout-minutes: 20
+    environment:
+      name: jwc-15m
+      deployment: false
     steps:
-      - uses: actions/checkout@v4
+      - name: 核实 GitHub 实际等待了至少 14 分钟
+        env:
+          REQUESTED_AT: ${{ github.event.client_payload.requested_at }}
+        run: |
+          # 环境被误删时 GitHub 可能自动创建一个没有等待规则的同名环境。
+          if [[ ! $REQUESTED_AT =~ ^[0-9]{10}$ ]] || (( $(date +%s) - 10#$REQUESTED_AT < 840 )); then
+            echo '::error::等待时间异常，停止续排。请检查 jwc-15m 的 Wait timer 是否为 15 分钟。'
+            exit 1
+          fi
 
-      - uses: actions/setup-python@v5
+  check:
+    needs: delay
+    if: >-
+      !cancelled() && vars.JWC_PAUSED != 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event.action != 'jwc-tick' || needs.delay.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    # 等待计时器期间允许手动检查。多轮同时到达时依次读取最新的已读记录。
+    concurrency:
+      group: jwc-notify
+      queue: max
+    steps:
+      # 先安排下一轮，避免本轮抓取或写回超时导致后续检查中断。
+      - name: 安排下一次抓取
+        id: schedule_next
+        continue-on-error: true
+        timeout-minutes: 1
+        if: >-
+          !cancelled() && !inputs.test && github.event.action != 'external-tick'
+        uses: actions/github-script@v8
+        with:
+          retries: 2
+          script: |
+            const repo = context.repo;
+            const {data: env} = await github.rest.repos.getEnvironment({
+              ...repo, environment_name: 'jwc-15m'
+            }).catch(error => {
+              if (error.status === 404) return {data: {}};
+              throw error;
+            });
+            const timer = env.protection_rules?.find(rule => rule.type === 'wait_timer');
+            if (timer?.wait_timer !== 15) {
+              core.setFailed('请在仓库 Settings → Environments → jwc-15m 中设置 15 分钟的 Wait timer。');
+              return;
+            }
+
+            // 手动运行、原生定时和重试共用一条队列。过期任务不阻止故障恢复。
+            const {data} = await github.rest.actions.listWorkflowRuns({
+              ...repo, workflow_id: 'jwc.yml', event: 'repository_dispatch', per_page: 30
+            });
+            const isTick = context.payload.action === 'jwc-tick';
+            const active = data.workflow_runs.find(run =>
+              run.id !== context.runId && run.display_title === 'jwc-tick' &&
+              (!isTick || run.run_number > context.runNumber) &&
+              run.status !== 'completed' && Date.now() - Date.parse(run.created_at) < 40 * 60_000
+            );
+            if (active) {
+              core.info('已有下一轮 ' + active.html_url);
+              return;
+            }
+            await github.rest.repos.createDispatchEvent({
+              ...repo, event_type: 'jwc-tick',
+              client_payload: {requested_at: Math.floor(Date.now() / 1000)},
+              request: {retries: 0}  // 响应丢失时，重复 POST 可能创建两个任务。
+            });
+            core.info('已向 GitHub 提交 jwc-tick，等待 15 分钟后开始下一轮。');
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
-      # 读 state.json 的 last_run，算距上次运行多久。
-      # 注意：这只是"事后记账"——定时器彻底不跑时这个 step 也不会执行，
-      # 真正的兜底要靠外部定时器，见 定时任务修复说明.md
-      - name: 运行间隔自检
+      - name: 检查距上次抓取的时间
+        if: github.event_name != 'workflow_dispatch'
         id: gap
         run: |
-          python3 - <<'PY'
-          import json, os
-          from datetime import datetime
+          python - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
 
-          hours, note = None, ""
-          try:
-              with open("state.json", encoding="utf-8") as f:
-                  last = json.load(f).get("last_run") or ""
-          except FileNotFoundError:
-              last = ""
-          except Exception as e:
-              last, note = "", f"state.json 读取失败：{e}"
-
+          path = Path('state.json')
+          state = json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
+          last = state.get('last_run')
           if last:
-              try:
-                  t = datetime.fromisoformat(last)
-                  hours = (datetime.now(t.tzinfo) - t).total_seconds() / 3600
-              except Exception as e:
-                  note = f"last_run 解析失败：{e}"
-
-          if hours is None:
-              note = note or "没有历史记录，按首次运行处理"
-              hours = "?"
-          else:
-              if hours >= 2:
-                  note = f"距上次运行 {hours:.1f} 小时，这期间定时任务没有触发"
-              hours = f"{hours:.1f}"
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write(f"hours={hours}\n")
-              f.write("note=" + note.replace("\n", " ") + "\n")
-          print(f"距上次运行：{hours} 小时  {note}")
+              previous = datetime.fromisoformat(last)
+              elapsed = (datetime.now(timezone.utc) - previous.astimezone(timezone.utc)).total_seconds()
+              print(f'距上次抓取 {elapsed / 60:.1f} 分钟')
+              if 0 <= elapsed < 12 * 60:
+                  print('刚刚抓取过，本轮跳过重复检查。')
+                  with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                      print('recent=true', file=out)
+              elif elapsed >= 30 * 60:
+                  message = f'距离上一次写入已过 {elapsed / 60:.0f} 分钟'
+                  print(f'::warning::{message}')
+                  with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                      print(message, file=summary)
           PY
 
-      - name: 把自检结果写到运行页面
-        if: steps.gap.outputs.note != ''
-        run: |
-          {
-            echo "### 运行间隔自检"
-            echo ""
-            echo "- 距上次运行：${{ steps.gap.outputs.hours }} 小时"
-            echo "- ${{ steps.gap.outputs.note }}"
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::warning::${{ steps.gap.outputs.note }}"
-
-      # 本项目只用标准库，不需要 pip install
       - name: Run monitor
+        id: monitor
+        if: steps.gap.outputs.recent != 'true'
+        timeout-minutes: 9
         env:
           TZ: Asia/Shanghai
           JWC_MAIL_USER: ${{ secrets.JWC_MAIL_USER }}
           JWC_MAIL_PASS: ${{ secrets.JWC_MAIL_PASS }}
           JWC_MAIL_TO: ${{ secrets.JWC_MAIL_TO }}
+          TEST_ONLY: ${{ inputs.test }}
         run: |
-          if [ "${{ inputs.test }}" = "true" ]; then
-            echo "== 测试模式：只发一条测试通知，不抓取 =="
+          if [[ $TEST_ONLY == true ]]; then
             python monitor.py --config config.json --test-notify
           else
             python monitor.py --config config.json
           fi
 
-
-      # 把已读记录和 RSS 提交回仓库，下次运行才不会重复推送。
-      # 加 publish 重试：外部定时器或手动运行可能与本轮撞车，
-      # 远端一旦有新提交，直接 push 会 non-fast-forward 失败、整轮变红。
+      # monitor.py 会在发信前写入本地已读记录。发信失败时跳过提交，留到下轮重试。
       - name: Persist state
-        if: always()
+        if: steps.monitor.outcome == 'success' && !inputs.test
         run: |
-          git config user.name  "jwc-bot"
-          git config user.email "jwc-bot@users.noreply.github.com"
-          git add state.json feed.xml 2>/dev/null || true
-          if git diff --cached --quiet; then
-            echo "state 无变化，跳过提交"
-            exit 0
-          fi
-          git commit -m "chore: update state [skip ci]"
-          for i in 1 2 3; do
-            git rebase --abort 2>/dev/null || true   # 上一轮可能留下未完成的 rebase
-            if git pull --rebase --autostash --quiet origin "${GITHUB_REF_NAME}" \
-               && git push --quiet; then
-              echo "已提交 state（第 $i 次尝试）"
-              exit 0
+          git config user.name 'jwc-bot'
+          git config user.email 'jwc-bot@users.noreply.github.com'
+          git add -- state.json feed.xml
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'chore: update state [skip ci]'
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then exit 0; fi
+            if ! git pull --rebase origin "$GITHUB_REF_NAME"; then
+              git rebase --abort 2>/dev/null || true
             fi
-            echo "第 $i 次 push 失败，5 秒后重试"
             sleep 5
           done
-          echo "::error::state 连续 3 次推送失败，请检查分支保护或权限"
-          exit 1
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
 
-# 备忘
-# 1) 公开仓库的 Actions 完全免费无限量；私有仓库每月 2000 分钟，
-#    按每小时 3 次算约需 900~1100 分钟，够但余量不多。
-# 2) 实测 GitHub 的 Azure 节点可正常访问 jwc.cugb.edu.cn（HTTP 200，内容正确）。
-# 3) 仓库连续 60 天无提交时 GitHub 会暂停 schedule；本项目每轮都提交 state，
-#    一般不会触发。真被暂停，去 Actions 页面点一次 Enable workflow。
-# 4) 不要同时开本机的计划任务：两边各有自己的已读记录，同一条通知会推两次。
-# 5) 外部定时器打 repository_dispatch 与本文件里的 schedule 可以并存：
-#    两条路径共用同一份 state.json，并发的轮次靠 concurrency 排队，不会重复推送。
+      - name: 报告调度失败
+        if: ${{ !cancelled() && steps.schedule_next.outcome == 'failure' }}
+        run: |
+          echo '::error::未能安排下一轮。请检查 jwc-15m 的等待规则和上方调度日志，修复后手动运行一次。'
+          exit 1
